@@ -8,13 +8,54 @@ const supabaseUrl = process.env.PUBLIC_SUPABASE_URL || import.meta.env.PUBLIC_SU
 const supabaseAnonKey = process.env.PUBLIC_SUPABASE_ANON_KEY || import.meta.env.PUBLIC_SUPABASE_ANON_KEY || defaultKey;
 const supabaseServiceKey = process.env.SUPABASE_SERVICE_ROLE_KEY || import.meta.env.SUPABASE_SERVICE_ROLE_KEY || '';
 
+let supabaseCooldownUntil = 0;
+
+function makeOfflineResponse(): Response {
+  return new Response(
+    JSON.stringify({ message: 'Supabase unreachable (offline fallback)', code: 'OFFLINE_FALLBACK' }),
+    { status: 400, headers: { 'Content-Type': 'application/json' } }
+  );
+}
+
+/**
+ * Wraps fetch with a fast timeout, brief network cooldown, and non-retried HTTP 400
+ * fallback so unreachable/deleted Supabase hosts fail immediately instead of triggering
+ * supabase-js's 7-second retry backoff loop.
+ */
+async function supabaseFetchWithFastFail(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
+  if (Date.now() < supabaseCooldownUntil) {
+    return makeOfflineResponse();
+  }
+  const method = String(init?.method || 'GET').toUpperCase();
+  const timeoutMs = method === 'GET' || method === 'HEAD' ? 3500 : 8000;
+  let nextInit = init;
+  if (typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function') {
+    const timeoutSig = AbortSignal.timeout(timeoutMs);
+    const mergedSig = init?.signal && typeof AbortSignal.any === 'function'
+      ? AbortSignal.any([init.signal, timeoutSig])
+      : timeoutSig;
+    nextInit = { ...(init || {}), signal: mergedSig };
+  }
+  try {
+    const res = await fetch(input, nextInit);
+    supabaseCooldownUntil = 0;
+    return res;
+  } catch {
+    supabaseCooldownUntil = Date.now() + 60_000;
+    return makeOfflineResponse();
+  }
+}
+
 // Public client with safe fallback
-export const supabase = createClient(supabaseUrl || defaultUrl, supabaseAnonKey || defaultKey);
+export const supabase = createClient(supabaseUrl || defaultUrl, supabaseAnonKey || defaultKey, {
+  global: { fetch: supabaseFetchWithFastFail }
+});
 
 // Admin / Service Role client (only used server-side in API routes)
 export const supabaseAdmin = supabaseServiceKey
   ? createClient(supabaseUrl || defaultUrl, supabaseServiceKey, {
-      auth: { autoRefreshToken: false, persistSession: false }
+      auth: { autoRefreshToken: false, persistSession: false },
+      global: { fetch: supabaseFetchWithFastFail }
     })
   : supabase;
 

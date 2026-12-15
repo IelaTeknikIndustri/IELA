@@ -65,7 +65,23 @@ export const POST: APIRoute = async ({ params, request, cookies }) => {
     // 1. GET INITIAL DATA (POPULATES ALL VIEWS)
     // ==========================================
     if (action === 'getInitialData') {
+      const isAuthenticated = Boolean(authUser);
+      const isStaff = isAuthenticated && String(authUser?.role || '').toLowerCase() !== 'pendaftar';
+
+      const canViewCandidatePii = (nimVal: any, pIdVal: any) => {
+        if (isStaff) return true;
+        if (!isAuthenticated) return false;
+        const normNim = String(nimVal || '').trim().replace(/\.0$/, '');
+        const normAuthNim = String(authUser?.username || '').trim().replace(/\.0$/, '');
+        return (normNim !== '' && normNim === normAuthNim) ||
+          String(pIdVal || '').trim() === String(authUser?.userId || '').trim();
+      };
+
       try {
+        const pendaftarSelectCols = isAuthenticated
+          ? '*'
+          : 'pendaftar_id,nim,nama,nama_panggilan,jenis_kelamin,semester,prodi,bidang_pilihan_1,bidang_pilihan_2,status_pendaftaran,qr_code_id';
+
         const [
           usersRes,
           pendaftarRes,
@@ -77,25 +93,20 @@ export const POST: APIRoute = async ({ params, request, cookies }) => {
           publikasiRes
         ] = await Promise.all([
           client.from('users_profile').select('*').order('created_at', { ascending: true }).limit(2000),
-          client.from('pendaftar').select('*').order('created_at', { ascending: false }).limit(2000),
+          client.from('pendaftar').select(pendaftarSelectCols).order('created_at', { ascending: false }).limit(2000),
           client.from('profil_konten').select('*').order('created_at', { ascending: false }).limit(2000),
           client.from('galeri_kegiatan').select('*').order('created_at', { ascending: false }).limit(2000),
-          client.from('penilaian_rekap').select('*').order('created_at', { ascending: false }).limit(2000),
+          isStaff
+            ? client.from('penilaian_rekap').select('*').order('created_at', { ascending: false }).limit(2000)
+            : Promise.resolve({ data: [], error: null }),
           client.from('pengumuman').select('*').order('created_at', { ascending: false }).limit(2000),
           client.from('pengaturan').select('*').limit(2000),
           client.from('publikasi').select('*').order('created_at', { ascending: false }).limit(2000)
         ]);
 
         if (!usersRes.error && usersRes.data && usersRes.data.length > 0) {
-          const isAuthenticated = Boolean(authUser);
-          const isStaff = isAuthenticated && String(authUser?.role || '').toLowerCase() !== 'pendaftar';
-
           const PENDAFTAR = (pendaftarRes.data || []).map((p: any) => {
-            const isOwnRecord = isAuthenticated && (
-              String(p.nim || '').trim().replace(/\.0$/, '') === String(authUser?.username || '').trim().replace(/\.0$/, '') ||
-              String(p.pendaftar_id || '').trim() === String(authUser?.userId || '').trim()
-            );
-            const canSeePii = isStaff || isOwnRecord;
+            const canSeePii = canViewCandidatePii(p.nim, p.pendaftar_id);
 
             return {
               Pendaftar_ID: p.pendaftar_id,
@@ -288,21 +299,46 @@ export const POST: APIRoute = async ({ params, request, cookies }) => {
         console.error('getInitialData DB fetch error:', errDb);
       }
 
-      // Offline / Local fallback using loaded Excel seed
+      // Offline / Local fallback using loaded Excel seed (apply consistent PII & evaluation masking)
       const safeUsers = (localStore.USERS || []).map((u: any) => {
         const copy = { ...u };
         delete copy.Password;
+        delete copy.password_hash;
         return copy;
+      });
+
+      const maskedPendaftar = (localStore.PENDAFTAR || []).map((p: any) => {
+        const canSeePii = canViewCandidatePii(p.NIM || p.nim, p.Pendaftar_ID || p.pendaftar_id);
+        if (canSeePii) return p;
+        return {
+          Pendaftar_ID: p.Pendaftar_ID || p.pendaftar_id,
+          pendaftar_id: p.Pendaftar_ID || p.pendaftar_id,
+          NIM: p.NIM || p.nim,
+          nim: p.NIM || p.nim,
+          Nama: p.Nama || p.nama,
+          nama: p.Nama || p.nama,
+          Nama_Panggilan: p.Nama_Panggilan || '',
+          Jenis_Kelamin: p.Jenis_Kelamin || '',
+          Semester: p.Semester || '3',
+          Prodi: p.Prodi || 'Teknik Industri',
+          IPK: 0,
+          Bidang_Pilihan_1: p.Bidang_Pilihan_1 || '',
+          Bidang_Pilihan_2: p.Bidang_Pilihan_2 || '',
+          Status_Pendaftaran: p.Status_Pendaftaran || 'Submitted',
+          status_pendaftaran: p.Status_Pendaftaran || 'Submitted',
+          QR_Code_ID: p.QR_Code_ID || ''
+        };
       });
 
       return new Response(JSON.stringify({
         success: true,
+        dbConnected: false,
         data: {
           USERS: safeUsers,
-          PENDAFTAR: localStore.PENDAFTAR || [],
+          PENDAFTAR: maskedPendaftar,
           PROFIL_KONTEN: localStore.PROFIL_KONTEN || [],
           GALERI_KEGIATAN: localStore.GALERI_KEGIATAN || [],
-          PENILAIAN_REKAP: localStore.PENILAIAN_REKAP || [],
+          PENILAIAN_REKAP: isStaff ? (localStore.PENILAIAN_REKAP || []) : [],
           SELEKSI_LOG: localStore.SELEKSI_LOG || [],
           PENGUMUMAN: localStore.PENGUMUMAN || [],
           PENGATURAN: localStore.PENGATURAN || [],
@@ -1578,22 +1614,63 @@ export const POST: APIRoute = async ({ params, request, cookies }) => {
       const judul = String(payload.judul || '').trim() || (type === 'Galeri' ? 'Dokumentasi Kegiatan IELA' : 'Informasi Profil IELA');
       const kategori = String(payload.kategori || '').trim();
       const deskripsi = String(payload.deskripsi || '').trim();
-      const uploadedPhotos = Array.isArray(payload.gambarBase64List) && payload.gambarBase64List.length > 0
-        ? payload.gambarBase64List.filter(Boolean).join('||')
-        : String(payload.gambarBase64 || '').trim();
-      const urlGambar = String(payload.urlGambar || payload.urlFoto || '').trim() || uploadedPhotos || 'https://images.unsplash.com/photo-1581092160607-ee22621dd758?w=800';
+
+      const rawBase64Items: string[] = Array.isArray(payload.gambarBase64List) && payload.gambarBase64List.length > 0
+        ? payload.gambarBase64List.map((v: any) => String(v || '').trim()).filter(Boolean)
+        : (String(payload.gambarBase64 || '').trim() ? [String(payload.gambarBase64 || '').trim()] : []);
+
+      // Try storing uploaded images in Supabase Storage ('galeri' bucket) so database/JSON stays fast & lightweight
+      const resolvedUploads = await Promise.all(rawBase64Items.map(async (item, idx) => {
+        const m = item.match(/^data:(image\/[a-zA-Z0-9.+-]+);base64,(.+)$/);
+        if (!m) return item;
+        try {
+          const mime = m[1];
+          const ext = (mime.split('/')[1] || 'jpg').replace('jpeg', 'jpg').replace(/[^a-z0-9]/gi, '');
+          const buf = Buffer.from(m[2], 'base64');
+          const storagePath = `konten_${Date.now()}_${idx}_${Math.floor(Math.random() * 1000)}.${ext}`;
+          const { data: upData, error: upErr } = await client.storage
+            .from('galeri')
+            .upload(storagePath, buf, { contentType: mime, upsert: true });
+          if (!upErr && upData) {
+            const { data: pub } = client.storage.from('galeri').getPublicUrl(storagePath);
+            if (pub && pub.publicUrl) return pub.publicUrl;
+          }
+        } catch (errUp) {
+          console.warn('Storage upload fallback to compressed data URI:', errUp);
+        }
+        return item;
+      }));
+
+      const manualUrl = String(payload.urlGambar || payload.urlFoto || '').trim();
+      const combinedParts: string[] = [];
+      if (manualUrl) {
+        for (const p of manualUrl.split('||')) {
+          if (p.trim()) combinedParts.push(p.trim());
+        }
+      }
+      for (const u of resolvedUploads) {
+        if (u && !combinedParts.includes(u)) combinedParts.push(u);
+      }
+      const urlGambar = combinedParts.join('||') || 'https://images.unsplash.com/photo-1581092160607-ee22621dd758?w=800';
+      const todayIso = new Date().toISOString().split('T')[0];
+      let persistedToCloud = false;
 
       if (type.toLowerCase().includes('galeri')) {
         if (!id) id = 'GAL-' + Math.floor(1000 + Math.random() * 9000);
         try {
-          await client.from('galeri_kegiatan').upsert({
+          const { error: upDbErr } = await client.from('galeri_kegiatan').upsert({
             foto_id: id,
             judul_kegiatan: judul,
             deskripsi_kegiatan: deskripsi,
             url_foto: urlGambar,
             kategori_event: kategori || 'Kegiatan',
-            tanggal_kegiatan: new Date().toISOString().split('T')[0]
+            tanggal_kegiatan: todayIso
           }, { onConflict: 'foto_id' });
+          if (upDbErr) {
+            console.error('Supabase galeri_kegiatan upsert error:', upDbErr.message);
+          } else {
+            persistedToCloud = true;
+          }
         } catch (e) {
           console.error('Failed to upsert galeri in Supabase:', e);
         }
@@ -1611,7 +1688,9 @@ export const POST: APIRoute = async ({ params, request, cookies }) => {
           URL_Gambar: urlGambar,
           URL_Foto: urlGambar,
           Kategori: kategori || 'Kegiatan',
-          Tanggal: new Date().toISOString().split('T')[0]
+          Kategori_Event: kategori || 'Kegiatan',
+          Tanggal: todayIso,
+          Tanggal_Kegiatan: todayIso
         };
         if (idx !== -1) localStore.GALERI_KEGIATAN[idx] = galObj;
         else localStore.GALERI_KEGIATAN.unshift(galObj);
@@ -1619,14 +1698,19 @@ export const POST: APIRoute = async ({ params, request, cookies }) => {
       } else {
         if (!id) id = 'KTN-' + Math.floor(1000 + Math.random() * 9000);
         try {
-          await client.from('profil_konten').upsert({
+          const { error: upDbErr } = await client.from('profil_konten').upsert({
             konten_id: id,
             judul: judul,
             kategori: kategori || (type === 'Berita' ? 'Berita' : 'Sub-Laboratorium'),
             deskripsi: deskripsi,
             url_gambar: urlGambar,
-            tanggal_publish: new Date().toISOString().split('T')[0]
+            tanggal_publish: todayIso
           }, { onConflict: 'konten_id' });
+          if (upDbErr) {
+            console.error('Supabase profil_konten upsert error:', upDbErr.message);
+          } else {
+            persistedToCloud = true;
+          }
         } catch (e) {
           console.error('Failed to upsert profil_konten in Supabase:', e);
         }
@@ -1640,7 +1724,7 @@ export const POST: APIRoute = async ({ params, request, cookies }) => {
           Kategori: kategori || (type === 'Berita' ? 'Berita' : 'Sub-Laboratorium'),
           Deskripsi: deskripsi,
           URL_Gambar: urlGambar,
-          Tanggal_Publish: new Date().toISOString().split('T')[0]
+          Tanggal_Publish: todayIso
         };
         if (idx !== -1) localStore.PROFIL_KONTEN[idx] = ktnObj;
         else localStore.PROFIL_KONTEN.unshift(ktnObj);
@@ -1648,6 +1732,10 @@ export const POST: APIRoute = async ({ params, request, cookies }) => {
 
       return new Response(JSON.stringify({
         success: true,
+        persistedToCloud,
+        warning: persistedToCloud
+          ? undefined
+          : 'Tersimpan sementara di cache server (Supabase Cloud sedang tidak terhubung — cek PROJECT URL / status Supabase di Vercel).',
         message: isNew ? 'Konten berhasil ditambahkan!' : 'Konten berhasil diperbarui!'
       }), { headers: { 'Content-Type': 'application/json' } });
     }

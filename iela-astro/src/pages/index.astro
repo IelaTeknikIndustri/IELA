@@ -4313,15 +4313,15 @@ import '../styles/global.css';
 
             <div class="mt-3">
               <label class="block font-bold text-slate-400 text-[11px] mb-1"
-                >Atau Masukkan URL Gambar (Pisahkan koma / baris baru untuk banyak foto):</label
+                >Atau Masukkan URL Gambar (Pisahkan koma / baris baru / || untuk banyak foto):</label
               >
-              <input
-                type="text"
+              <textarea
                 id="konten-input-url"
-                placeholder="https://drive.google.com/... (bisa satu atau banyak link foto dipisah koma)"
+                rows="2"
+                placeholder="https://drive.google.com/... (bisa satu atau banyak link foto dipisah koma atau baris baru)"
                 oninput="window.previewKontenUrlImg(this.value)"
                 class="w-full bg-slate-900 border border-slate-800 rounded-xl px-3.5 py-2.5 text-white text-xs"
-              />
+              ></textarea>
             </div>
 
             <!-- MULTI-PHOTO PREVIEW CONTAINER -->
@@ -4543,6 +4543,8 @@ import '../styles/global.css';
           <img
             id="lightbox-img"
             alt="Dokumentasi Galeri"
+            referrerpolicy="no-referrer"
+            onerror="window.handleImgError(this, 'galeri')"
             class="max-h-[80vh] sm:max-h-[85vh] w-auto max-w-[92vw] rounded-2xl object-contain shadow-2xl transition-all duration-200 block border border-slate-700/60 select-none"
           />
           <div id="lightbox-counter-badge" class="absolute top-3 left-3 px-3 py-1 rounded-full bg-slate-950/85 backdrop-blur-md text-emerald-400 font-mono text-xs font-bold border border-emerald-500/30 shadow-lg">
@@ -5351,34 +5353,70 @@ import '../styles/global.css';
         if (!url || typeof url !== "string") return null;
         url = url.trim();
         if (url === "#" || url === "-" || url.length < 10) return null;
+        // Never parse data URIs, blob URLs, or local relative paths as Google Drive links
+        if (/^(?:data:|blob:|\/)/i.test(url)) return null;
+        if (/\/drive\/folders\//i.test(url)) return null;
 
-        var m1 = url.match(/\/file\/d\/([a-zA-Z0-9_-]{20,})/i);
-        if (m1 && m1[1]) return m1[1];
+        var isGoogleUrl = /(?:drive\.google\.com|docs\.google\.com|googleusercontent\.com)/i.test(url);
+        if (isGoogleUrl) {
+          var m1 = url.match(/\/file\/d\/([a-zA-Z0-9_-]{20,})/i);
+          if (m1 && m1[1]) return m1[1];
 
-        var m2 = url.match(/\/d\/([a-zA-Z0-9_-]{20,})/i);
-        if (m2 && m2[1]) return m2[1];
+          var m2 = url.match(/\/d\/([a-zA-Z0-9_-]{20,})/i);
+          if (m2 && m2[1]) return m2[1];
 
-        var m3 = url.match(/[?&]id=([a-zA-Z0-9_-]{20,})/i);
-        if (m3 && m3[1]) return m3[1];
+          var m3 = url.match(/[?&]id=([a-zA-Z0-9_-]{20,})/i);
+          if (m3 && m3[1]) return m3[1];
+        }
 
-        if (url.indexOf("drive.google.com") === -1 && url.indexOf("http") === -1 && /^[a-zA-Z0-9_-]{25,}$/.test(url)) {
+        if (url.indexOf("http") === -1 && /^[a-zA-Z0-9_-]{25,}$/.test(url)) {
           return url;
         }
         return null;
       };
 
+      window.splitMultiPhotoUrls = function (raw) {
+        if (!raw) return [];
+        var str = String(raw).trim();
+        if (!str) return [];
+        var primary = str.split(/\|\||\r?\n/);
+        var result = [];
+        for (var i = 0; i < primary.length; i++) {
+          var part = primary[i].trim();
+          if (!part) continue;
+          if (/^data:/i.test(part)) {
+            result.push(part);
+          } else {
+            // Split comma-separated http/relative URLs while leaving Base64 data URIs intact
+            var sub = part.split(/,\s*(?=(?:https?:\/\/|\/|data:))/i);
+            for (var j = 0; j < sub.length; j++) {
+              var clean = sub[j].trim();
+              if (clean) result.push(clean);
+            }
+          }
+        }
+        return result;
+      };
+
       window.handleImgError = function (imgEl, category) {
         if (!imgEl) return;
-        var currentSrc = imgEl.src || "";
-        var fileId = window.extractDriveFileId(currentSrc);
-        if (fileId && currentSrc.indexOf("lh3.googleusercontent.com") !== -1) {
-          imgEl.src = "https://drive.google.com/thumbnail?id=" + fileId + "&sz=w1000";
-          return;
+        var currentSrc = imgEl.getAttribute("src") || imgEl.src || "";
+        var step = imgEl.dataset.fbStep || "";
+        if (!/^data:|^blob:/i.test(currentSrc)) {
+          var fileId = window.extractDriveFileId(currentSrc);
+          if (fileId && currentSrc.indexOf("lh3.googleusercontent.com") !== -1 && step !== "thumb" && step !== "uc" && step !== "done") {
+            imgEl.dataset.fbStep = "thumb";
+            imgEl.src = "https://drive.google.com/thumbnail?id=" + fileId + "&sz=w1000";
+            return;
+          }
+          if (fileId && currentSrc.indexOf("drive.google.com/thumbnail") !== -1 && step !== "uc" && step !== "done") {
+            imgEl.dataset.fbStep = "uc";
+            imgEl.src = "https://drive.google.com/uc?export=view&id=" + fileId;
+            return;
+          }
         }
-        if (fileId && currentSrc.indexOf("drive.google.com/thumbnail") !== -1) {
-          imgEl.src = "https://drive.google.com/uc?export=view&id=" + fileId;
-          return;
-        }
+        if (step === "done") return;
+        imgEl.dataset.fbStep = "done";
         imgEl.onerror = null;
         var logoImg = "https://i.ibb.co/B5pjdF4v/Whats-App-Image-2026-09-30-at-18-36-50-1.jpg";
         var fallbacks = {
@@ -5409,6 +5447,8 @@ import '../styles/global.css';
         if (!url || typeof url !== "string") return "";
         url = url.trim();
         if (url === "#" || url === "-") return "";
+        if (/^(?:data:|blob:|\/)/i.test(url)) return url;
+        if (/\/drive\/folders\//i.test(url)) return "";
         if (url.indexOf("photo-1581092335397-9583fe92d232") !== -1) {
           return "https://images.unsplash.com/photo-1581092160607-ee22621dd758?w=800";
         }
@@ -6722,7 +6762,8 @@ import '../styles/global.css';
             ? validGaleri.slice(0, 3)
             : window.defaultGaleri.slice(0, 3);
           
-          galContainer.innerHTML = list.map(function (item) {
+          window._galeriLightboxCache = window._galeriLightboxCache || {};
+          galContainer.innerHTML = list.map(function (item, idx) {
             var rawFoto = item.URL_Foto || item.foto || "";
             var rawDate = item.Tanggal_Kegiatan || item.Tanggal || item.tanggal || "";
             var foto = rawFoto;
@@ -6739,13 +6780,16 @@ import '../styles/global.css';
             var cat = item.Kategori_Event || item.kategori || "Kegiatan";
             var isLogo = String(title).toLowerCase().indexOf("logo") !== -1 || String(desc).toLowerCase().indexOf("logo") !== -1;
             var fallbackCat = isLogo ? "logo" : cat;
-            var firstFoto = String(foto).split("||")[0].trim();
+            var photos = window.splitMultiPhotoUrls ? window.splitMultiPhotoUrls(foto) : [String(foto).split("||")[0].trim()];
+            var firstFoto = photos[0] || "";
             var formattedFoto = window.formatDriveImg(firstFoto);
+            var cacheKey = "home_" + idx + "_" + String(item.Foto_ID || item.Galeri_ID || item.id || idx).replace(/[^a-zA-Z0-9_-]/g, "");
+            window._galeriLightboxCache[cacheKey] = item;
 
             return (
-              '<div onclick="window.openLightbox(' + JSON.stringify(item).replace(/"/g, '&quot;') + ')" class="glass-card rounded-2xl border border-slate-800 overflow-hidden hover:border-emerald-500/50 transition cursor-pointer group">' +
+              '<div onclick="window.openLightboxByCacheKey(\'' + cacheKey + '\', 0)" class="glass-card rounded-2xl border border-slate-800 overflow-hidden hover:border-emerald-500/50 transition cursor-pointer group">' +
               '<div class="relative h-44 overflow-hidden">' +
-              '<img src="' + (formattedFoto || (isLogo ? "https://i.ibb.co/B5pjdF4v/Whats-App-Image-2026-09-30-at-18-36-50-1.jpg" : "https://images.unsplash.com/photo-1581092580497-e0d23cbdf1dc?w=800")) + '" class="w-full h-full object-cover group-hover:scale-105 transition duration-500" onerror="window.handleImgError(this, \'' + fallbackCat + '\')">' +
+              '<img src="' + (formattedFoto || (isLogo ? "https://i.ibb.co/B5pjdF4v/Whats-App-Image-2026-09-30-at-18-36-50-1.jpg" : "https://images.unsplash.com/photo-1581092580497-e0d23cbdf1dc?w=800")) + '" loading="lazy" decoding="async" referrerpolicy="no-referrer" class="w-full h-full object-cover group-hover:scale-105 transition duration-500" onerror="window.handleImgError(this, \'' + fallbackCat + '\')">' +
               '<div class="absolute inset-0 bg-gradient-to-t from-slate-950/80 via-transparent to-transparent opacity-0 group-hover:opacity-100 transition flex items-end p-4">' +
               '<span class="text-xs text-white font-bold flex items-center gap-1.5"><i class="fa-solid fa-magnifying-glass-plus text-emerald-400"></i> Perbesar Foto</span>' +
               '</div>' +
@@ -6766,20 +6810,23 @@ import '../styles/global.css';
             ? window.appState.data.profilKonten.filter(x => String(x.Kategori || "").toLowerCase() === "berita").slice(0, 2)
             : window.defaultBerita.slice(0, 2);
 
-          newsContainer.innerHTML = list.map(function (x) {
+          window._beritaDetailCache = window._beritaDetailCache || {};
+          newsContainer.innerHTML = list.map(function (x, idx) {
             var title = x.Judul || x.judul || "Berita";
             var desc = x.Deskripsi || x.deskripsi || "";
             var rawTgl = x.Tanggal_Publish || x.Tanggal || x.tanggal || "Terbaru";
             var tgl = window.formatTanggalPengumuman ? (window.formatTanggalPengumuman(rawTgl) || rawTgl) : rawTgl;
             var img = window.formatDriveImg(x.URL_Gambar || x.gambar || "");
+            var nKey = "home_news_" + idx + "_" + String(x.Konten_ID || x.id || idx).replace(/[^a-zA-Z0-9_-]/g, "");
+            window._beritaDetailCache[nKey] = x;
             return (
               '<div class="glass-card p-5 rounded-2xl border border-slate-800 flex flex-col sm:flex-row gap-4 items-center hover:border-cyan-500/50 transition">' +
-              '<img src="' + (img || "https://images.unsplash.com/photo-1517245386807-bb43f82c33c4?w=400") + '" class="w-full sm:w-36 h-28 object-cover rounded-xl shrink-0" onerror="window.handleImgError(this, \'berita\')">' +
+              '<img src="' + (img || "https://images.unsplash.com/photo-1517245386807-bb43f82c33c4?w=400") + '" loading="lazy" decoding="async" referrerpolicy="no-referrer" class="w-full sm:w-36 h-28 object-cover rounded-xl shrink-0" onerror="window.handleImgError(this, \'berita\')">' +
               '<div class="space-y-1.5 flex-grow">' +
               '<span class="text-[10px] font-bold text-cyan-400 uppercase tracking-widest">' + tgl + '</span>' +
               '<h4 class="font-bold text-white text-sm">' + title + '</h4>' +
               '<p class="text-xs text-slate-400 line-clamp-2">' + desc + '</p>' +
-              '<button type="button" onclick="window.openDetailBerita(' + JSON.stringify(x).replace(/"/g, '&quot;') + ')" class="text-xs font-bold text-cyan-400 hover:text-cyan-300 flex items-center gap-1 transition pt-1 cursor-pointer">' +
+              '<button type="button" onclick="window.openDetailBeritaByCacheKey(\'' + nKey + '\')" class="text-xs font-bold text-cyan-400 hover:text-cyan-300 flex items-center gap-1 transition pt-1 cursor-pointer">' +
               'Baca Selengkapnya <i class="fa-solid fa-arrow-right text-[10px]"></i>' +
               '</button>' +
               '</div>' +
@@ -6885,17 +6932,17 @@ import '../styles/global.css';
           if (count === 1) {
             return (
               '<div class="relative h-64 sm:h-72 overflow-hidden rounded-t-2xl bg-slate-900">' +
-                '<img src="' + f0 + '" class="w-full h-full object-cover object-[center_20%] group-hover:scale-105 transition duration-500" onerror="window.handleImgError(this, \'galeri\')">' +
+                '<img src="' + f0 + '" loading="lazy" decoding="async" referrerpolicy="no-referrer" class="w-full h-full object-cover object-[center_20%] group-hover:scale-105 transition duration-500" onerror="window.handleImgError(this, \'galeri\')">' +
               '</div>'
             );
           } else if (count === 2) {
             return (
               '<div class="relative h-64 sm:h-72 overflow-hidden rounded-t-2xl grid grid-cols-2 gap-1 bg-slate-900">' +
                 '<div class="relative h-full overflow-hidden">' +
-                  '<img src="' + f0 + '" class="w-full h-full object-cover object-[center_20%] group-hover:scale-105 transition duration-500" onerror="window.handleImgError(this, \'galeri\')">' +
+                  '<img src="' + f0 + '" loading="lazy" decoding="async" referrerpolicy="no-referrer" class="w-full h-full object-cover object-[center_20%] group-hover:scale-105 transition duration-500" onerror="window.handleImgError(this, \'galeri\')">' +
                 '</div>' +
                 '<div class="relative h-full overflow-hidden">' +
-                  '<img src="' + f1 + '" class="w-full h-full object-cover object-[center_20%] group-hover:scale-105 transition duration-500" onerror="window.handleImgError(this, \'galeri\')">' +
+                  '<img src="' + f1 + '" loading="lazy" decoding="async" referrerpolicy="no-referrer" class="w-full h-full object-cover object-[center_20%] group-hover:scale-105 transition duration-500" onerror="window.handleImgError(this, \'galeri\')">' +
                 '</div>' +
                 '<span class="absolute top-2.5 right-2.5 px-2.5 py-0.5 text-[10px] font-black rounded-full bg-slate-950/85 backdrop-blur-md text-emerald-400 border border-emerald-500/30 shadow-md">' +
                   '<i class="fa-solid fa-images mr-1"></i> 2 Foto' +
@@ -6906,14 +6953,14 @@ import '../styles/global.css';
             return (
               '<div class="relative h-64 sm:h-72 overflow-hidden rounded-t-2xl grid grid-cols-3 gap-1 bg-slate-900">' +
                 '<div class="col-span-2 relative h-full overflow-hidden">' +
-                  '<img src="' + f0 + '" class="w-full h-full object-cover object-[center_20%] group-hover:scale-105 transition duration-500" onerror="window.handleImgError(this, \'galeri\')">' +
+                  '<img src="' + f0 + '" loading="lazy" decoding="async" referrerpolicy="no-referrer" class="w-full h-full object-cover object-[center_20%] group-hover:scale-105 transition duration-500" onerror="window.handleImgError(this, \'galeri\')">' +
                 '</div>' +
                 '<div class="grid grid-rows-2 gap-1 h-full">' +
                   '<div class="relative h-full overflow-hidden">' +
-                    '<img src="' + f1 + '" class="w-full h-full object-cover object-[center_20%] group-hover:scale-105 transition duration-500" onerror="window.handleImgError(this, \'galeri\')">' +
+                    '<img src="' + f1 + '" loading="lazy" decoding="async" referrerpolicy="no-referrer" class="w-full h-full object-cover object-[center_20%] group-hover:scale-105 transition duration-500" onerror="window.handleImgError(this, \'galeri\')">' +
                   '</div>' +
                   '<div class="relative h-full overflow-hidden">' +
-                    '<img src="' + f2 + '" class="w-full h-full object-cover object-[center_20%] group-hover:scale-105 transition duration-500" onerror="window.handleImgError(this, \'galeri\')">' +
+                    '<img src="' + f2 + '" loading="lazy" decoding="async" referrerpolicy="no-referrer" class="w-full h-full object-cover object-[center_20%] group-hover:scale-105 transition duration-500" onerror="window.handleImgError(this, \'galeri\')">' +
                   '</div>' +
                 '</div>' +
                 '<span class="absolute top-2.5 right-2.5 px-2.5 py-0.5 text-[10px] font-black rounded-full bg-slate-950/85 backdrop-blur-md text-emerald-400 border border-emerald-500/30 shadow-md">' +
@@ -6926,16 +6973,16 @@ import '../styles/global.css';
             return (
               '<div class="relative h-64 sm:h-72 overflow-hidden rounded-t-2xl grid grid-cols-2 grid-rows-2 gap-1 bg-slate-900">' +
                 '<div class="relative h-full overflow-hidden">' +
-                  '<img src="' + f0 + '" class="w-full h-full object-cover object-[center_20%] group-hover:scale-105 transition duration-500" onerror="window.handleImgError(this, \'galeri\')">' +
+                  '<img src="' + f0 + '" loading="lazy" decoding="async" referrerpolicy="no-referrer" class="w-full h-full object-cover object-[center_20%] group-hover:scale-105 transition duration-500" onerror="window.handleImgError(this, \'galeri\')">' +
                 '</div>' +
                 '<div class="relative h-full overflow-hidden">' +
-                  '<img src="' + f1 + '" class="w-full h-full object-cover object-[center_20%] group-hover:scale-105 transition duration-500" onerror="window.handleImgError(this, \'galeri\')">' +
+                  '<img src="' + f1 + '" loading="lazy" decoding="async" referrerpolicy="no-referrer" class="w-full h-full object-cover object-[center_20%] group-hover:scale-105 transition duration-500" onerror="window.handleImgError(this, \'galeri\')">' +
                 '</div>' +
                 '<div class="relative h-full overflow-hidden">' +
-                  '<img src="' + f2 + '" class="w-full h-full object-cover object-[center_20%] group-hover:scale-105 transition duration-500" onerror="window.handleImgError(this, \'galeri\')">' +
+                  '<img src="' + f2 + '" loading="lazy" decoding="async" referrerpolicy="no-referrer" class="w-full h-full object-cover object-[center_20%] group-hover:scale-105 transition duration-500" onerror="window.handleImgError(this, \'galeri\')">' +
                 '</div>' +
                 '<div class="relative h-full overflow-hidden">' +
-                  '<img src="' + f3 + '" class="w-full h-full object-cover object-[center_20%] group-hover:scale-105 transition duration-500 ' + (moreCount > 0 ? 'brightness-50' : '') + '" onerror="window.handleImgError(this, \'galeri\')">' +
+                  '<img src="' + f3 + '" loading="lazy" decoding="async" referrerpolicy="no-referrer" class="w-full h-full object-cover object-[center_20%] group-hover:scale-105 transition duration-500 ' + (moreCount > 0 ? 'brightness-50' : '') + '" onerror="window.handleImgError(this, \'galeri\')">' +
                   (moreCount > 0
                     ? '<div class="absolute inset-0 bg-slate-950/60 backdrop-blur-[2px] flex flex-col items-center justify-center text-white font-black text-sm">' +
                         '<span class="text-base sm:text-lg">+' + (moreCount + 1) + '</span>' +
@@ -6951,7 +6998,8 @@ import '../styles/global.css';
           }
         }
 
-        c.innerHTML = items.map(function (x) {
+        window._galeriLightboxCache = window._galeriLightboxCache || {};
+        c.innerHTML = items.map(function (x, idx) {
           var id = x.Foto_ID || x.Galeri_ID || x.id || ('gal_' + Math.random().toString(36).substr(2, 8));
           var title = x.Judul_Kegiatan || x.judul || "Dokumentasi";
           var desc = x.Deskripsi_Kegiatan || x.deskripsi || "";
@@ -6967,11 +7015,7 @@ import '../styles/global.css';
           x.URL_Foto = foto;
           x.Tanggal_Kegiatan = date;
 
-          // Parse multiple photos separated by ||
-          var photos = [];
-          if (foto) {
-            photos = String(foto).split("||").map(function(s) { return s.trim(); }).filter(Boolean);
-          }
+          var photos = window.splitMultiPhotoUrls ? window.splitMultiPhotoUrls(foto) : (foto ? String(foto).split("||").map(function(s) { return s.trim(); }).filter(Boolean) : []);
           if (photos.length === 0) {
             photos = ["https://images.unsplash.com/photo-1581092580497-e0d23cbdf1dc?w=600"];
           }
@@ -6992,6 +7036,8 @@ import '../styles/global.css';
           var gridHtml = createPhotoGridHtml(photos);
           var isLongDesc = desc && (desc.length > 90 || desc.indexOf('\n') !== -1);
           var safeId = String(id).replace(/[^a-zA-Z0-9_-]/g, '_');
+          var cacheKey = "gal_" + idx + "_" + safeId;
+          window._galeriLightboxCache[cacheKey] = x;
 
           var descHtml = '';
           if (desc) {
@@ -7007,7 +7053,7 @@ import '../styles/global.css';
           }
 
           return (
-            '<div onclick="window.openLightbox(' + JSON.stringify(x).replace(/"/g, '&quot;') + ', 0)" class="glass-card rounded-2xl border border-slate-800 overflow-hidden hover:border-emerald-500/50 hover:shadow-xl hover:shadow-emerald-500/10 transition cursor-pointer group flex flex-col justify-between">' +
+            '<div onclick="window.openLightboxByCacheKey(\'' + cacheKey + '\', 0)" class="glass-card rounded-2xl border border-slate-800 overflow-hidden hover:border-emerald-500/50 hover:shadow-xl hover:shadow-emerald-500/10 transition cursor-pointer group flex flex-col justify-between">' +
             '<div>' +
             gridHtml +
             '<div class="p-4 space-y-2">' +
@@ -7042,13 +7088,16 @@ import '../styles/global.css';
           return;
         }
 
-        c.innerHTML = items.map(function (x) {
+        window._beritaDetailCache = window._beritaDetailCache || {};
+        c.innerHTML = items.map(function (x, idx) {
           var id = x.Konten_ID || x.id;
           var title = x.Judul || x.judul || "Berita";
           var desc = x.Deskripsi || x.deskripsi || "";
           var rawTgl = x.Tanggal_Publish || x.Tanggal || x.tanggal || "Terbaru";
           var tgl = window.formatTanggalPengumuman ? (window.formatTanggalPengumuman(rawTgl) || rawTgl) : rawTgl;
           var img = window.formatDriveImg(x.URL_Gambar || x.gambar || "");
+          var bKey = "berita_" + idx + "_" + String(id || idx).replace(/[^a-zA-Z0-9_-]/g, "");
+          window._beritaDetailCache[bKey] = x;
 
           var adminActions = "";
           if (isAdmin) {
@@ -7061,7 +7110,7 @@ import '../styles/global.css';
 
           return (
             '<div class="glass-card p-6 rounded-3xl border border-slate-800 flex flex-col sm:flex-row gap-5 items-start hover:border-cyan-500/50 transition duration-300">' +
-            '<img src="' + (img || "https://images.unsplash.com/photo-1517245386807-bb43f82c33c4?w=400") + '" class="w-full sm:w-44 h-36 object-cover rounded-2xl border border-slate-700 shrink-0" onerror="window.handleImgError(this, \'berita\')">' +
+            '<img src="' + (img || "https://images.unsplash.com/photo-1517245386807-bb43f82c33c4?w=400") + '" loading="lazy" decoding="async" referrerpolicy="no-referrer" class="w-full sm:w-44 h-36 object-cover rounded-2xl border border-slate-700 shrink-0" onerror="window.handleImgError(this, \'berita\')">' +
             '<div class="space-y-2 flex-grow flex flex-col justify-between h-full w-full">' +
             '<div>' +
             '<span class="text-[10px] font-bold text-cyan-400 uppercase tracking-widest">' + tgl + '</span>' +
@@ -7069,7 +7118,7 @@ import '../styles/global.css';
             '<p class="text-xs text-slate-400 line-clamp-3 mt-1.5 leading-relaxed">' + desc + '</p>' +
             '</div>' +
             '<div class="pt-2 flex items-center justify-between">' +
-            '<button type="button" onclick="window.openDetailBerita(' + JSON.stringify(x).replace(/"/g, '&quot;') + ')" class="text-xs font-bold text-cyan-400 hover:text-cyan-300 flex items-center gap-1.5 transition cursor-pointer">' +
+            '<button type="button" onclick="window.openDetailBeritaByCacheKey(\'' + bKey + '\')" class="text-xs font-bold text-cyan-400 hover:text-cyan-300 flex items-center gap-1.5 transition cursor-pointer">' +
             'Baca Selengkapnya <i class="fa-solid fa-arrow-right text-[10px]"></i>' +
             '</button>' +
             adminActions +
@@ -10842,13 +10891,14 @@ import '../styles/global.css';
             var id = x.Foto_ID || x.Galeri_ID || x.id;
             var title = x.Judul_Kegiatan || x.judul || "-";
             var desc = x.Deskripsi_Kegiatan || x.deskripsi || "-";
-            var foto = window.formatDriveImg(x.URL_Foto || x.foto || "");
+            var photos = window.splitMultiPhotoUrls ? window.splitMultiPhotoUrls(x.URL_Foto || x.foto || "") : String(x.URL_Foto || x.foto || "").split("||").filter(Boolean);
+            var foto = window.formatDriveImg(photos[0] || "");
             return (
               '<tr class="hover:bg-slate-800/40 border-b border-slate-800/60">' +
               '<td class="p-3"><img src="' +
               (foto || "https://images.unsplash.com/photo-1581092580497-e0d23cbdf1dc?w=600") +
-              '" class="w-12 h-12 object-cover rounded-lg border border-slate-700" onerror="window.handleImgError(this, \'galeri\')"></td>' +
-              '<td class="p-3 font-bold text-white text-xs">' + title + (String(x.URL_Foto || x.foto || '').split('||').length > 1 ? ' <span class="px-2 py-0.5 rounded-full text-[10px] bg-emerald-500/20 text-emerald-400 font-bold border border-emerald-500/30 ml-1.5"><i class="fa-solid fa-images mr-1"></i>' + String(x.URL_Foto || x.foto || '').split('||').length + ' Foto</span>' : '') + '</td>' +
+              '" loading="lazy" decoding="async" referrerpolicy="no-referrer" class="w-12 h-12 object-cover rounded-lg border border-slate-700" onerror="window.handleImgError(this, \'galeri\')"></td>' +
+              '<td class="p-3 font-bold text-white text-xs">' + title + (photos.length > 1 ? ' <span class="px-2 py-0.5 rounded-full text-[10px] bg-emerald-500/20 text-emerald-400 font-bold border border-emerald-500/30 ml-1.5"><i class="fa-solid fa-images mr-1"></i>' + photos.length + ' Foto</span>' : '') + '</td>' +
               '<td class="p-3 text-slate-400 text-xs">' + desc + '</td>' +
               '<td class="p-3 text-center whitespace-nowrap">' +
               '<button type="button" onclick="window.openModalKonten(\'Galeri\', \'' + id + '\')" class="p-2 bg-emerald-500/20 hover:bg-emerald-500/40 text-emerald-400 rounded-lg text-xs font-bold transition mr-1.5 cursor-pointer" title="Edit Foto"><i class="fa-solid fa-pen-to-square"></i></button>' +
@@ -11906,6 +11956,16 @@ import '../styles/global.css';
         item: null
       };
 
+      window.openLightboxByCacheKey = function (key, initialIndex) {
+        var item = (window._galeriLightboxCache && window._galeriLightboxCache[key]) || null;
+        if (item) window.openLightbox(item, initialIndex);
+      };
+
+      window.openDetailBeritaByCacheKey = function (key) {
+        var item = (window._beritaDetailCache && window._beritaDetailCache[key]) || null;
+        if (item) window.openDetailBerita(item);
+      };
+
       window.openLightbox = function (item, initialIndex) {
         if (!item) return;
         const modal = document.getElementById("modal-lightbox");
@@ -11921,10 +11981,7 @@ import '../styles/global.css';
           date = (rawFoto && String(rawFoto).indexOf("http") === -1) ? rawFoto : "";
         }
 
-        var photos = [];
-        if (foto) {
-          photos = String(foto).split("||").map(function(s) { return s.trim(); }).filter(Boolean);
-        }
+        var photos = window.splitMultiPhotoUrls ? window.splitMultiPhotoUrls(foto) : (foto ? String(foto).split("||").map(function(s) { return s.trim(); }).filter(Boolean) : []);
         if (photos.length === 0) {
           photos = ["https://images.unsplash.com/photo-1581092580497-e0d23cbdf1dc?w=1000"];
         }
@@ -11975,7 +12032,11 @@ import '../styles/global.css';
         const formattedUrl = window.formatDriveImg(curPhoto);
 
         if (imgEl) {
-          imgEl.src = formattedUrl;
+          imgEl.dataset.fbStep = "";
+          imgEl.onerror = function () {
+            window.handleImgError(this, "galeri");
+          };
+          imgEl.src = formattedUrl || "https://images.unsplash.com/photo-1581092580497-e0d23cbdf1dc?w=800";
         }
 
         if (counterEl) {
@@ -12007,7 +12068,7 @@ import '../styles/global.css';
                 : "opacity-40 hover:opacity-85";
               return (
                 '<button type="button" onclick="window.setLightboxPhoto(' + idx + ')" class="shrink-0 w-14 h-10 rounded-lg overflow-hidden border border-slate-700 transition cursor-pointer ' + activeClass + '">' +
-                  '<img src="' + window.formatDriveImg(p) + '" class="w-full h-full object-cover">' +
+                  '<img src="' + (window.formatDriveImg(p) || "https://images.unsplash.com/photo-1581092580497-e0d23cbdf1dc?w=400") + '" referrerpolicy="no-referrer" onerror="window.handleImgError(this, \'galeri\')" class="w-full h-full object-cover">' +
                 '</button>'
               );
             }).join('');
@@ -12064,22 +12125,91 @@ import '../styles/global.css';
         window.openModal("modal-detail-berita");
       };
 
+      window.compressImageFileToDataUrl = function (file, maxDim, quality) {
+        maxDim = maxDim || 1280;
+        quality = quality || 0.82;
+        return new Promise(function (resolve, reject) {
+          if (!file || !file.type || file.type.indexOf("image/") !== 0) {
+            return reject(new Error("File bukan format gambar yang didukung."));
+          }
+          if (file.size <= 120 * 1024 && /image\/(jpeg|jpg|png|webp|gif)/i.test(file.type)) {
+            var directReader = new FileReader();
+            directReader.onload = function (ev) { resolve(ev.target.result); };
+            directReader.onerror = function () { reject(new Error("Gagal membaca file foto.")); };
+            directReader.readAsDataURL(file);
+            return;
+          }
+          var objUrl = URL.createObjectURL(file);
+          var img = new Image();
+          img.onload = function () {
+            try {
+              var w = img.naturalWidth || img.width;
+              var h = img.naturalHeight || img.height;
+              if (!w || !h) {
+                URL.revokeObjectURL(objUrl);
+                return reject(new Error("Dimensi foto tidak valid."));
+              }
+              var ratio = Math.min(1, maxDim / Math.max(w, h));
+              var targetW = Math.max(1, Math.round(w * ratio));
+              var targetH = Math.max(1, Math.round(h * ratio));
+              var canvas = document.createElement("canvas");
+              canvas.width = targetW;
+              canvas.height = targetH;
+              var ctx = canvas.getContext("2d");
+              ctx.drawImage(img, 0, 0, targetW, targetH);
+              var dataUrl = canvas.toDataURL("image/jpeg", quality);
+              URL.revokeObjectURL(objUrl);
+              resolve(dataUrl);
+            } catch (err) {
+              URL.revokeObjectURL(objUrl);
+              reject(err);
+            }
+          };
+          img.onerror = function () {
+            URL.revokeObjectURL(objUrl);
+            reject(new Error("Format foto (" + (file.name || "file") + ") tidak bisa dirender browser (misal HEIC iPhone). Gunakan JPG/PNG."));
+          };
+          img.src = objUrl;
+        });
+      };
+
       window.previewKontenUrlImg = function (url) {
         const container = document.getElementById("konten-preview-container");
-        const img = document.getElementById("konten-modal-preview-img");
-        if (!url || !url.trim()) {
-          if (!window.appState.kontenTempImage && container) container.classList.add("hidden");
+        const grid = document.getElementById("konten-preview-grid");
+        const countEl = document.getElementById("konten-preview-count");
+        const uploadedList = window.appState.kontenTempImageList || [];
+        if (uploadedList.length > 0 && (!url || !url.trim())) {
+          window.renderKontenPreviewGrid();
           return;
         }
-        var formatted = window.formatDriveImg(url);
-        if (img) img.src = formatted;
+        const rawUrls = window.splitMultiPhotoUrls ? window.splitMultiPhotoUrls(url || "") : [];
+        if (rawUrls.some(function (u) { return /\/drive\/folders\//i.test(u); })) {
+          window.showToast("Link Folder Google Drive tidak bisa langsung menjadi gambar! Salin link per-file foto (Anyone with the link).");
+        }
+        const combined = uploadedList.map(function (x) { return { dataUrl: x.dataUrl, isFile: true }; })
+          .concat(rawUrls.map(function (u) { return { dataUrl: window.formatDriveImg(u), isFile: false }; }).filter(function (x) { return Boolean(x.dataUrl); }));
+
+        if (combined.length === 0) {
+          if (container) container.classList.add("hidden");
+          return;
+        }
         if (container) container.classList.remove("hidden");
+        if (countEl) countEl.innerHTML = '<i class="fa-solid fa-camera"></i> <span>' + combined.length + ' Foto Siap Ditampilkan</span>';
+        if (grid) {
+          grid.innerHTML = combined.map(function (item, idx) {
+            return (
+              '<div class="relative group rounded-lg overflow-hidden border border-slate-700 bg-slate-900 aspect-video">' +
+                '<img src="' + item.dataUrl + '" referrerpolicy="no-referrer" onerror="window.handleImgError(this, \'galeri\')" class="w-full h-full object-cover">' +
+                '<span class="absolute bottom-1 left-1 text-[9px] font-mono bg-slate-950/80 px-1 py-0.2 rounded text-slate-300 font-bold truncate max-w-[85%]">#' + (idx + 1) + '</span>' +
+              '</div>'
+            );
+          }).join("");
+        }
       };
 
       window.handleKontenFileSelect = function (event) {
         const files = event.target.files;
         const previewName = document.getElementById("konten-file-preview-name");
-        const container = document.getElementById("konten-preview-container");
 
         if (!files || files.length === 0) return;
 
@@ -12088,22 +12218,23 @@ import '../styles/global.css';
         }
 
         const fileArray = Array.from(files);
-        let loadedCount = 0;
+        if (previewName) previewName.innerText = "Mengoptimasi " + fileArray.length + " foto agar ringan & cepat...";
 
-        fileArray.forEach(function (file) {
-          const reader = new FileReader();
-          reader.onload = function (e) {
-            window.appState.kontenTempImageList.push({
-              dataUrl: e.target.result,
-              name: file.name,
-              size: (file.size / 1024).toFixed(1) + " KB"
+        Promise.all(fileArray.map(function (file) {
+          return window.compressImageFileToDataUrl(file, 1280, 0.82)
+            .then(function (compressedUrl) {
+              var approxKb = Math.round((compressedUrl.length * 0.75) / 1024);
+              window.appState.kontenTempImageList.push({
+                dataUrl: compressedUrl,
+                name: file.name,
+                size: approxKb + " KB (terkompres)"
+              });
+            })
+            .catch(function (err) {
+              window.showToast(err && err.message ? err.message : ("Gagal memproses foto " + file.name));
             });
-            loadedCount++;
-            if (loadedCount === fileArray.length) {
-              window.renderKontenPreviewGrid();
-            }
-          };
-          reader.readAsDataURL(file);
+        })).then(function () {
+          window.renderKontenPreviewGrid();
         });
       };
 
@@ -12157,6 +12288,7 @@ import '../styles/global.css';
       window.openModalKonten = function (type, id) {
         window.appState.kontenTempImage = null;
         window.appState.kontenTempImageList = [];
+        window.appState._kontenInitialUrl = "";
         if (typeof window.renderKontenPreviewGrid === "function") window.renderKontenPreviewGrid();
         document.getElementById("konten-edit-type").value = type || "Profil Lab";
         document.getElementById("konten-edit-id").value = id || "";
@@ -12170,10 +12302,9 @@ import '../styles/global.css';
         const fileInp = document.getElementById("konten-input-file");
         const previewName = document.getElementById("konten-file-preview-name");
         const previewContainer = document.getElementById("konten-preview-container");
-        const previewImg = document.getElementById("konten-modal-preview-img");
 
         if (fileInp) fileInp.value = "";
-        if (previewName) previewName.innerText = "Belum ada file baru dipilih";
+        if (previewName) previewName.innerText = "Pilih 1 atau beberapa foto sekaligus dari galeri (otomatis dikompres agar web cepat).";
         if (previewContainer) previewContainer.classList.add("hidden");
 
         const isGaleri = (type === "Galeri");
@@ -12198,11 +12329,9 @@ import '../styles/global.css';
               if (d && (String(d).indexOf("http") === 0 || String(d).indexOf("drive.google") !== -1)) {
                 f = d;
               }
-              urlInp.value = (f && String(f).indexOf("http") !== -1) ? f : "";
-              if (f && previewImg) {
-                previewImg.src = window.formatDriveImg(f);
-                previewContainer.classList.remove("hidden");
-              }
+              urlInp.value = f || "";
+              window.appState._kontenInitialUrl = urlInp.value;
+              if (f) window.previewKontenUrlImg(f);
             }
           } else {
             item = (window.appState.data.profilKonten || []).find(x => (x.Konten_ID || x.id) === id) ||
@@ -12214,10 +12343,8 @@ import '../styles/global.css';
               descInp.value = item.Deskripsi || item.desc || item.deskripsi || "";
               var g = item.URL_Gambar || item.img || item.gambar || "";
               urlInp.value = g;
-              if (g && previewImg) {
-                previewImg.src = window.formatDriveImg(g);
-                previewContainer.classList.remove("hidden");
-              }
+              window.appState._kontenInitialUrl = urlInp.value;
+              if (g) window.previewKontenUrlImg(g);
             }
           }
         } else {
@@ -12238,13 +12365,22 @@ import '../styles/global.css';
         const judul = document.getElementById("konten-input-judul").value;
         const kategori = document.getElementById("konten-input-kategori").value;
         const deskripsi = document.getElementById("konten-input-deskripsi").value;
-        const urlInput = document.getElementById("konten-input-url").value;
-
-        window.showLoading(true, "Menyimpan Konten ke Database...");
+        const rawUrlInput = document.getElementById("konten-input-url").value;
 
         const multiList = (window.appState.kontenTempImageList || []).map(function (x) {
           return x.dataUrl;
         });
+
+        const normalizedUrlList = window.splitMultiPhotoUrls ? window.splitMultiPhotoUrls(rawUrlInput) : (rawUrlInput ? [rawUrlInput.trim()] : []);
+        if (normalizedUrlList.some(function (u) { return /\/drive\/folders\//i.test(u); })) {
+          window.showToast("Link Folder Google Drive tidak didukung sebagai foto langsung. Salin link masing-masing file foto.");
+          return;
+        }
+        const effectiveUrlInput = (multiList.length > 0 && rawUrlInput === (window.appState._kontenInitialUrl || ""))
+          ? ""
+          : normalizedUrlList.join("||");
+
+        window.showLoading(true, "Menyimpan Konten ke Database...");
 
         const payload = {
           type: type,
@@ -12254,8 +12390,8 @@ import '../styles/global.css';
           deskripsi: deskripsi,
           gambarBase64List: multiList,
           gambarBase64: multiList.length > 0 ? multiList[0] : (window.appState.kontenTempImage || null),
-          urlGambar: urlInput,
-          urlFoto: urlInput
+          urlGambar: effectiveUrlInput,
+          urlFoto: effectiveUrlInput
         };
 
         if (window.checkIsGAS()) {
@@ -12263,7 +12399,7 @@ import '../styles/global.css';
             .withSuccessHandler(function (res) {
               window.showLoading(false);
               if (res && res.success) {
-                window.showToast(res.message || "Konten berhasil disimpan!");
+                window.showToast(res.warning ? res.warning : (res.message || "Konten berhasil disimpan!"));
                 window.closeModal("modal-edit-konten");
                 window.initData(true);
               } else {
