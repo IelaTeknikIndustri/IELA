@@ -1,0 +1,18 @@
+name: Supabase Keep-Alive Ping
+
+on:
+  schedule:
+    # Runs at 02:15 UTC (09:15 WIB) every 2 days to prevent 7-day Supabase Free Tier auto-pause
+    - cron: '15 2 */2 * *'
+  workflow_dispatch:
+
+jobs:
+  ping-supabase:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Ping IELA Supabase Keep-Alive Endpoint
+        run: |
+          echo "Pinging https://iela-unirow.vercel.app/api/keepalive ..."
+          RESPONSE=$(curl -fsSL "https://iela-unirow.vercel.app/api/keepalive")
+          echo "Response: $RESPONSE"
+          echo "$RESPONSE" | grep -q '"dbActive":true'
