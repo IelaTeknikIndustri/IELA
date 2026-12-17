@@ -179,6 +179,11 @@ export const POST: APIRoute = async ({ params, request, cookies }) => {
               }
             }
 
+            const isOwnUser = isAuthenticated &&
+              normNim !== '' &&
+              normNim === String(authUser?.username || '').trim().replace(/\.0$/, '');
+            const canSeeUserEmail = isStaff || isOwnUser;
+
             return {
               User_ID: u.user_id,
               user_id: u.user_id,
@@ -186,8 +191,8 @@ export const POST: APIRoute = async ({ params, request, cookies }) => {
               username_nim: u.username_nim,
               Nama_Lengkap: u.nama_lengkap,
               nama_lengkap: u.nama_lengkap,
-              Email: u.email || '',
-              email: u.email || '',
+              Email: canSeeUserEmail ? (u.email || '') : '',
+              email: canSeeUserEmail ? (u.email || '') : '',
               Role: u.role,
               role: u.role,
               Status_Aktif: (u.status_aktif !== false && u.status_aktif !== 'Non-Aktif' && String(u.status_aktif).toLowerCase() !== 'false'),
@@ -304,6 +309,10 @@ export const POST: APIRoute = async ({ params, request, cookies }) => {
         const copy = { ...u };
         delete copy.Password;
         delete copy.password_hash;
+        if (!isStaff) {
+          copy.Email = '';
+          copy.email = '';
+        }
         return copy;
       });
 
@@ -350,6 +359,21 @@ export const POST: APIRoute = async ({ params, request, cookies }) => {
     // ==========================================
     // 2. AUTHENTICATION & PASSWORD
     // ==========================================
+    if (action === 'logout') {
+      cookies.delete('iela_session', { path: '/' });
+      cookies.set('iela_session', '', {
+        path: '/',
+        httpOnly: true,
+        sameSite: 'lax',
+        secure: request.url.startsWith('https:'),
+        maxAge: 0
+      });
+      return new Response(JSON.stringify({
+        success: true,
+        message: 'Sesi login berhasil diakhiri.'
+      }), { headers: { 'Content-Type': 'application/json' } });
+    }
+
     if (action === 'login') {
       const usernameRaw = String(args[0] || '').trim();
       const password = String(args[1] || '').trim();
@@ -411,6 +435,10 @@ export const POST: APIRoute = async ({ params, request, cookies }) => {
           }
 
           if (isMatch) {
+            // Auto-upgrade plaintext password to SHA-256 hash if needed
+            if (storedPass && storedPass === password && storedPass !== incomingHash) {
+              client.from('users_profile').update({ password_hash: incomingHash }).eq('user_id', u.user_id).then(() => {});
+            }
             const userPayload = {
               userId: u.user_id,
               username: u.username_nim,
@@ -423,6 +451,7 @@ export const POST: APIRoute = async ({ params, request, cookies }) => {
               path: '/',
               httpOnly: true,
               sameSite: 'lax',
+              secure: request.url.startsWith('https:'),
               maxAge: 60 * 60 * 24 * 7
             });
             return new Response(JSON.stringify({
@@ -525,29 +554,68 @@ export const POST: APIRoute = async ({ params, request, cookies }) => {
     }
 
     if (action === 'changePassword') {
-      const userId = String(args[0] || '').trim();
+      if (!authUser) {
+        return new Response(JSON.stringify({
+          success: false,
+          message: 'Akses ditolak: Silakan Sign in terlebih dahulu untuk mengubah password.'
+        }), { status: 401, headers: { 'Content-Type': 'application/json' } });
+      }
+
+      const requestedUserId = String(args[0] || authUser.userId || '').trim();
       const oldPass = String(args[1] || '').trim();
       const newPass = String(args[2] || '').trim();
 
-      if (!userId || !oldPass || !newPass) {
+      if (!requestedUserId || !oldPass || !newPass) {
         return new Response(JSON.stringify({
           success: false,
           message: 'Password lama dan password baru wajib diisi!'
-        }), { headers: { 'Content-Type': 'application/json' } });
+        }), { status: 400, headers: { 'Content-Type': 'application/json' } });
       }
 
+      if (newPass.length < 6) {
+        return new Response(JSON.stringify({
+          success: false,
+          message: 'Password baru minimal harus terdiri dari 6 karakter!'
+        }), { status: 400, headers: { 'Content-Type': 'application/json' } });
+      }
+
+      const isAdminCaller = /admin|koordinator/i.test(String(authUser.role || ''));
+      const callerNim = String(authUser.username || '').trim().replace(/\.0$/, '');
       const oldHash = hashPassword(oldPass);
       const newHash = hashPassword(newPass);
 
       try {
-        const { data: existingUser, error: fetchErr } = await client
+        let { data: existingUser, error: fetchErr } = await client
           .from('users_profile')
           .select('user_id, username_nim, password_hash')
-          .eq('user_id', userId)
+          .eq('user_id', requestedUserId)
           .maybeSingle();
 
+        if (!existingUser && callerNim) {
+          const fallbackLookup = await client
+            .from('users_profile')
+            .select('user_id, username_nim, password_hash')
+            .eq('username_nim', callerNim)
+            .maybeSingle();
+          if (!fallbackLookup.error && fallbackLookup.data) {
+            existingUser = fallbackLookup.data;
+            fetchErr = null;
+          }
+        }
+
         if (!fetchErr && existingUser) {
-          const isPrimaryAdmin = String(existingUser.username_nim || '').trim().toLowerCase() === 'admin';
+          const targetNim = String(existingUser.username_nim || '').trim().replace(/\.0$/, '');
+          const isSelf = String(authUser.userId || '').trim() === String(existingUser.user_id || '').trim() ||
+            (callerNim !== '' && callerNim.toLowerCase() === targetNim.toLowerCase());
+
+          if (!isAdminCaller && !isSelf) {
+            return new Response(JSON.stringify({
+              success: false,
+              message: 'Akses ditolak: Anda hanya dapat mengubah password akun Anda sendiri.'
+            }), { status: 403, headers: { 'Content-Type': 'application/json' } });
+          }
+
+          const isPrimaryAdmin = targetNim.toLowerCase() === 'admin';
           const storedPass = String(existingUser.password_hash || '').trim();
           const oldMatches = storedPass
             ? (storedPass === oldHash || storedPass === oldPass)
@@ -557,13 +625,13 @@ export const POST: APIRoute = async ({ params, request, cookies }) => {
             return new Response(JSON.stringify({
               success: false,
               message: 'Password lama yang Anda masukkan salah!'
-            }), { headers: { 'Content-Type': 'application/json' } });
+            }), { status: 400, headers: { 'Content-Type': 'application/json' } });
           }
 
           const { error: updateErr } = await client
             .from('users_profile')
-            .update({ password_hash: newHash })
-            .eq('user_id', userId);
+            .update({ password_hash: newHash, updated_at: new Date().toISOString() })
+            .eq('user_id', existingUser.user_id);
 
           if (updateErr) {
             return new Response(JSON.stringify({
@@ -571,12 +639,17 @@ export const POST: APIRoute = async ({ params, request, cookies }) => {
               message: `Gagal memperbarui password: ${updateErr.message}`
             }), { status: 500, headers: { 'Content-Type': 'application/json' } });
           }
+        } else if (!fetchErr && !existingUser) {
+          return new Response(JSON.stringify({
+            success: false,
+            message: 'Akun pengguna tidak ditemukan di database.'
+          }), { status: 404, headers: { 'Content-Type': 'application/json' } });
         }
       } catch (e) {
         console.error('Supabase changePassword error:', e);
       }
 
-      const u = (localStore.USERS || []).find((x: any) => String(x.User_ID || x.user_id) === userId);
+      const u = (localStore.USERS || []).find((x: any) => String(x.User_ID || x.user_id) === requestedUserId);
       if (u) u.Password = newHash;
 
       return new Response(JSON.stringify({
@@ -594,13 +667,60 @@ export const POST: APIRoute = async ({ params, request, cookies }) => {
       const nama = String(payload.nama || '').trim();
       const email = String(payload.email || '').trim();
       const password = String(payload.password || '').trim();
-      const passHash = hashPassword(password);
 
+      if (!npm || !nama || !email || !password) {
+        return new Response(JSON.stringify({
+          success: false,
+          message: 'NPM, Nama Lengkap, Email, dan Password wajib diisi!'
+        }), { status: 400, headers: { 'Content-Type': 'application/json' } });
+      }
+
+      if (password.length < 6) {
+        return new Response(JSON.stringify({
+          success: false,
+          message: 'Password minimal harus terdiri dari 6 karakter!'
+        }), { status: 400, headers: { 'Content-Type': 'application/json' } });
+      }
+
+      if (!/^[0-9]{6,20}$/.test(npm)) {
+        return new Response(JSON.stringify({
+          success: false,
+          message: 'Format NPM tidak valid (gunakan angka NPM mahasiswa aktif).'
+        }), { status: 400, headers: { 'Content-Type': 'application/json' } });
+      }
+
+      const passHash = hashPassword(password);
       const userId = 'USR-' + Math.floor(1000 + Math.random() * 9000);
       const pendaftarId = 'PDF-' + Math.floor(1000 + Math.random() * 9000);
 
       try {
-        await client.from('users_profile').upsert({
+        const { data: regSetting } = await client
+          .from('pengaturan')
+          .select('value_text')
+          .eq('key_name', 'STATUS_PENDAFTARAN')
+          .maybeSingle();
+
+        if (regSetting && String(regSetting.value_text || '').trim().toUpperCase() === 'TUTUP') {
+          return new Response(JSON.stringify({
+            success: false,
+            message: 'Mohon maaf, periode pendaftaran calon asisten saat ini sedang DITUTUP.'
+          }), { status: 403, headers: { 'Content-Type': 'application/json' } });
+        }
+
+        const { data: existingAcc, error: checkErr } = await client
+          .from('users_profile')
+          .select('user_id, username_nim')
+          .or(`username_nim.eq.${npm},username_nim.eq.${npm}.0`)
+          .limit(1);
+
+        if (!checkErr && existingAcc && existingAcc.length > 0) {
+          return new Response(JSON.stringify({
+            success: false,
+            message: `NPM ${npm} sudah terdaftar di sistem! Silakan langsung Sign in menggunakan akun Anda.`
+          }), { status: 409, headers: { 'Content-Type': 'application/json' } });
+        }
+
+        const { error: insUserErr } = await client.from('users_profile').insert({
           user_id: userId,
           username_nim: npm,
           nama_lengkap: nama,
@@ -608,40 +728,99 @@ export const POST: APIRoute = async ({ params, request, cookies }) => {
           role: 'Pendaftar',
           status_aktif: true,
           password_hash: passHash
-        }, { onConflict: 'username_nim' });
+        });
 
-        await client.from('pendaftar').upsert({
-          pendaftar_id: pendaftarId,
-          user_id: userId,
-          nim: npm,
-          nama: nama,
-          status_pendaftaran: 'Draft'
-        }, { onConflict: 'nim' });
+        if (insUserErr) {
+          return new Response(JSON.stringify({
+            success: false,
+            message: `Gagal mendaftarkan akun: ${insUserErr.message}`
+          }), { status: 400, headers: { 'Content-Type': 'application/json' } });
+        }
+
+        const { data: existingPend } = await client
+          .from('pendaftar')
+          .select('pendaftar_id')
+          .eq('nim', npm)
+          .limit(1);
+
+        if (!existingPend || existingPend.length === 0) {
+          await client.from('pendaftar').insert({
+            pendaftar_id: pendaftarId,
+            user_id: userId,
+            nim: npm,
+            nama: nama,
+            status_pendaftaran: 'Draft'
+          });
+        }
       } catch (e) {
         console.error('Failed to register in Supabase:', e);
       }
 
       localStore.USERS = localStore.USERS || [];
-      localStore.USERS.push({
-        User_ID: userId,
-        Username_NIM: npm,
-        Nama_Lengkap: nama,
-        Role: 'Pendaftar',
-        Status_Aktif: 'Aktif',
-        Password: passHash
-      });
+      const localExists = localStore.USERS.some((u: any) => String(u.Username_NIM || u.username_nim || '').trim().replace(/\.0$/, '') === npm);
+      if (!localExists) {
+        localStore.USERS.push({
+          User_ID: userId,
+          Username_NIM: npm,
+          Nama_Lengkap: nama,
+          Role: 'Pendaftar',
+          Status_Aktif: 'Aktif',
+          Password: passHash
+        });
+      }
 
       return new Response(JSON.stringify({
         success: true,
-        message: `Pendaftaran akun ${npm} berhasil! Silakan login untuk melengkapi formulir.`,
+        message: `Pendaftaran akun ${npm} berhasil! Silakan Sign in untuk melengkapi formulir.`,
         user: { userId, username: npm, nama, role: 'Pendaftar' }
       }), { headers: { 'Content-Type': 'application/json' } });
     }
 
     if (action === 'submitFormPendaftaran') {
+      if (!authUser) {
+        return new Response(JSON.stringify({
+          success: false,
+          message: 'Akses ditolak: Silakan Sign in terlebih dahulu sebelum mengirim berkas pendaftaran.'
+        }), { status: 401, headers: { 'Content-Type': 'application/json' } });
+      }
+
       const payload = args[0] || {};
-      const nim = String(payload.NIM || payload.nim || '').trim().replace(/\.0$/, '');
+      const isStaff = String(authUser.role || '').toLowerCase() !== 'pendaftar';
+      const callerNim = String(authUser.username || '').trim().replace(/\.0$/, '');
+      const payloadNim = String(payload.NIM || payload.nim || '').trim().replace(/\.0$/, '');
+      const nim = isStaff ? (payloadNim || callerNim) : callerNim;
+
+      if (!isStaff && payloadNim && payloadNim !== callerNim) {
+        return new Response(JSON.stringify({
+          success: false,
+          message: 'Akses ditolak: Anda hanya dapat mengisi formulir pendaftaran untuk NPM Anda sendiri.'
+        }), { status: 403, headers: { 'Content-Type': 'application/json' } });
+      }
+
       let pId = String(payload.Pendaftar_ID || payload.pendaftar_id || '').trim();
+
+      try {
+        const { data: existingRows } = await client
+          .from('pendaftar')
+          .select('pendaftar_id, nim, status_pendaftaran')
+          .eq('nim', nim)
+          .limit(1);
+
+        if (existingRows && existingRows.length > 0) {
+          pId = existingRows[0].pendaftar_id;
+          const prevStatus = String(existingRows[0].status_pendaftaran || '').toLowerCase();
+          if (!isStaff && /(lolos|tidak|gagal|diterima|wawancara)/i.test(prevStatus)) {
+            return new Response(JSON.stringify({
+              success: false,
+              message: 'Berkas Anda sudah masuk tahap verifikasi/seleksi dan tidak dapat diubah kembali.'
+            }), { status: 403, headers: { 'Content-Type': 'application/json' } });
+          }
+        } else if (!isStaff) {
+          // Never trust client-supplied Pendaftar_ID if it belongs to another NIM
+          pId = 'PDF-' + Math.floor(1000 + Math.random() * 9000);
+        }
+      } catch (e) {}
+
       if (!pId) pId = 'PDF-' + Math.floor(1000 + Math.random() * 9000);
 
       const pendaftarRow: any = {
@@ -1751,8 +1930,27 @@ export const POST: APIRoute = async ({ params, request, cookies }) => {
         id = String(args[1] || '').trim();
       }
 
+      const extractGaleriStoragePaths = (rawUrls: string): string[] => {
+        if (!rawUrls) return [];
+        const paths: string[] = [];
+        for (const part of String(rawUrls).split('||')) {
+          const m = part.trim().match(/\/storage\/v1\/object\/public\/galeri\/([^?#|]+)/);
+          if (m && m[1]) paths.push(decodeURIComponent(m[1]));
+        }
+        return paths;
+      };
+
       if (mode.includes('galeri')) {
         try {
+          const { data: existingGal } = await client
+            .from('galeri_kegiatan')
+            .select('url_foto')
+            .eq('foto_id', id)
+            .maybeSingle();
+          const toDelete = extractGaleriStoragePaths(existingGal?.url_foto || '');
+          if (toDelete.length > 0) {
+            await client.storage.from('galeri').remove(toDelete);
+          }
           await client.from('galeri_kegiatan').delete().eq('foto_id', id);
         } catch (e) {
           console.error('Failed to delete galeri from Supabase:', e);
@@ -1760,6 +1958,15 @@ export const POST: APIRoute = async ({ params, request, cookies }) => {
         localStore.GALERI_KEGIATAN = (localStore.GALERI_KEGIATAN || []).filter((x: any) => String(x.Foto_ID || x.Galeri_ID || x.id) !== id);
       } else {
         try {
+          const { data: existingKtn } = await client
+            .from('profil_konten')
+            .select('url_gambar')
+            .eq('konten_id', id)
+            .maybeSingle();
+          const toDelete = extractGaleriStoragePaths(existingKtn?.url_gambar || '');
+          if (toDelete.length > 0) {
+            await client.storage.from('galeri').remove(toDelete);
+          }
           await client.from('profil_konten').delete().eq('konten_id', id);
         } catch (e) {
           console.error('Failed to delete profil_konten from Supabase:', e);

@@ -7,7 +7,22 @@ import '../styles/global.css';
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="referrer" content="no-referrer" />
-    <title>IELA WebApp - Profil & Recruitment 2027-2028</title>
+    <title>IELA UNIROW — Laboratorium Teknik Industri &amp; Portal Asisten</title>
+    <meta
+      name="description"
+      content="Portal Resmi Industrial Engineering Laboratory Assistant (IELA) Program Studi Teknik Industri Universitas PGRI Ronggolawe (UNIROW) Tuban — Profil Sub-Laboratorium, Dokumentasi Praktikum, Riset, dan Rekrutmen Asisten."
+    />
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="IELA UNIROW" />
+    <meta property="og:title" content="IELA UNIROW — Laboratorium Teknik Industri" />
+    <meta
+      property="og:description"
+      content="Pusat Keunggulan Praktikum, Riset Aplikasi Teknologi Industri, dan Portal Rekrutmen Asisten Laboratorium Teknik Industri UNIROW Tuban."
+    />
+    <meta property="og:url" content="https://iela-unirow.vercel.app/" />
+    <meta property="og:image" content="https://iela-unirow.vercel.app/assets/logo-iela.jpg" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <link rel="icon" type="image/webp" href="/assets/iela-logo.webp" />
     <script is:inline src="https://cdn.tailwindcss.com"></script>
     
     <link
@@ -15,7 +30,7 @@ import '../styles/global.css';
       href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css"
     />
     <script is:inline>
-      window.handleImgError = function (imgEl, category) {
+      window.handleImgError = window.handleImgError || function (imgEl, category) {
         if (!imgEl || imgEl.dataset.fallbackApplied) return;
         imgEl.dataset.fallbackApplied = "true";
         var cat = (category || "").toLowerCase();
@@ -211,7 +226,6 @@ import '../styles/global.css';
     </style>
   
   <!-- SUPABASE RPC CLIENT BRIDGE FOR ASTRO -->
-  <link rel="stylesheet" href="/src/styles/global.css" />
   <script is:inline>
     (function() {
       window.checkIsGAS = function() { return true; };
@@ -4274,6 +4288,21 @@ import '../styles/global.css';
               class="w-full bg-slate-900 border border-slate-800 rounded-xl px-4 py-3 text-white"
             />
           </div>
+          <div id="group-kategori-galeri" class="hidden">
+            <label class="block font-bold text-slate-300 mb-1"
+              >Kategori Dokumentasi Galeri*</label
+            >
+            <select
+              id="konten-select-kategori-galeri"
+              class="w-full bg-slate-900 border border-slate-800 rounded-xl px-4 py-3 text-white"
+            >
+              <option value="Praktikum">Praktikum</option>
+              <option value="Workshop & Pelatihan">Workshop &amp; Pelatihan</option>
+              <option value="Riset & Kunjungan">Riset &amp; Kunjungan</option>
+              <option value="Fasilitas Mesin">Fasilitas Mesin</option>
+              <option value="Kegiatan">Kegiatan Umum</option>
+            </select>
+          </div>
           <div>
             <label class="block font-bold text-slate-300 mb-1"
               >Deskripsi Lengkap*</label
@@ -7920,9 +7949,20 @@ import '../styles/global.css';
       };
       window.handleLogout = function () {
         window.appState.currentUser = null;
+        window.appState.authToken = "";
+        if (window.appState.data) {
+          window.appState.data.penilaianRekap = [];
+        }
         window.updateUserUI();
         window.switchTab("home");
         window.showToast("Anda telah keluar dari portal.");
+        if (window.checkIsGAS() && window.google && window.google.script && window.google.script.run) {
+          window.google.script.run
+            .withSuccessHandler(function () {
+              window.initData(false);
+            })
+            .logout();
+        }
       };
       window.openDashboardByRole = function () {
         const user = window.appState.currentUser;
@@ -12309,9 +12349,25 @@ import '../styles/global.css';
 
         const isGaleri = (type === "Galeri");
         const groupKat = document.getElementById("group-kategori-profil");
+        const groupKatGaleri = document.getElementById("group-kategori-galeri");
+        const galeriKatSelect = document.getElementById("konten-select-kategori-galeri");
         if (groupKat) {
           groupKat.style.display = isGaleri ? "none" : "block";
         }
+        if (groupKatGaleri) {
+          groupKatGaleri.classList.toggle("hidden", !isGaleri);
+          groupKatGaleri.style.display = isGaleri ? "block" : "none";
+        }
+
+        const resolveGaleriCatOption = function (rawCat) {
+          var c = String(rawCat || "").toLowerCase();
+          if (c.includes("praktikum")) return "Praktikum";
+          if (c.includes("workshop") || c.includes("pelatihan") || c.includes("upgrading")) return "Workshop & Pelatihan";
+          if (c.includes("riset") || c.includes("kunjungan")) return "Riset & Kunjungan";
+          if (c.includes("fasilitas") || c.includes("mesin") || c.includes("3d")) return "Fasilitas Mesin";
+          if (c.includes("kegiatan")) return "Kegiatan";
+          return "Praktikum";
+        };
 
         if (id) {
           if (titleEl) titleEl.innerText = "Edit " + type;
@@ -12324,6 +12380,9 @@ import '../styles/global.css';
             if (item) {
               judulInp.value = item.Judul_Kegiatan || item.judul || "";
               descInp.value = item.Deskripsi_Kegiatan || item.deskripsi || "";
+              if (galeriKatSelect) {
+                galeriKatSelect.value = resolveGaleriCatOption(item.Kategori_Event || item.kategori || "");
+              }
               var f = item.URL_Foto || item.foto || "";
               var d = item.Tanggal_Kegiatan || item.Tanggal || item.tanggal || "";
               if (d && (String(d).indexOf("http") === 0 || String(d).indexOf("drive.google") !== -1)) {
@@ -12352,6 +12411,7 @@ import '../styles/global.css';
           if (saveLabel) saveLabel.innerText = "Simpan Konten";
           judulInp.value = "";
           katInp.value = (type === "Berita") ? "Berita" : (type === "Profil Lab" ? "Sub-Laboratorium" : "");
+          if (galeriKatSelect) galeriKatSelect.value = "Praktikum";
           descInp.value = "";
           urlInp.value = "";
         }
@@ -12363,7 +12423,10 @@ import '../styles/global.css';
         const type = document.getElementById("konten-edit-type").value;
         const id = document.getElementById("konten-edit-id").value;
         const judul = document.getElementById("konten-input-judul").value;
-        const kategori = document.getElementById("konten-input-kategori").value;
+        const galeriKatEl = document.getElementById("konten-select-kategori-galeri");
+        const kategori = (type === "Galeri" && galeriKatEl)
+          ? galeriKatEl.value
+          : document.getElementById("konten-input-kategori").value;
         const deskripsi = document.getElementById("konten-input-deskripsi").value;
         const rawUrlInput = document.getElementById("konten-input-url").value;
 
@@ -12415,7 +12478,7 @@ import '../styles/global.css';
           setTimeout(function () {
             window.showLoading(false);
             var isGaleri = (type === "Galeri");
-            var finalImg = window.appState.kontenTempImage || urlInput || (isGaleri ? "https://images.unsplash.com/photo-1581092580497-e0d23cbdf1dc?w=800" : "https://images.unsplash.com/photo-1581092335397-9583fe92d232?w=800");
+            var finalImg = (multiList.length > 0 ? multiList.join("||") : window.appState.kontenTempImage) || effectiveUrlInput || (isGaleri ? "https://images.unsplash.com/photo-1581092580497-e0d23cbdf1dc?w=800" : "https://images.unsplash.com/photo-1581092335397-9583fe92d232?w=800");
 
             if (isGaleri) {
               var arr = window.appState.data.galeriKegiatan;

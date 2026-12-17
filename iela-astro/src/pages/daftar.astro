@@ -2,6 +2,25 @@
 import Layout from '../layouts/Layout.astro';
 import Navbar from '../components/Navbar.astro';
 import Footer from '../components/Footer.astro';
+import { supabase, supabaseAdmin } from '../lib/supabase';
+
+let isRegistrationOpen = true;
+let closedMessage = 'Pendaftaran Calon Asisten Laboratorium IELA periode ini saat ini sedang ditutup.';
+try {
+  const clientToUse = supabaseAdmin || supabase;
+  const { data: settingsRows } = await clientToUse
+    .from('pengaturan')
+    .select('key_name, value_text')
+    .in('key_name', ['STATUS_PENDAFTARAN', 'PESAN_PENDAFTARAN_DITUTUP']);
+  for (const r of settingsRows || []) {
+    if (r.key_name === 'STATUS_PENDAFTARAN' && String(r.value_text || '').trim().toUpperCase() === 'TUTUP') {
+      isRegistrationOpen = false;
+    }
+    if (r.key_name === 'PESAN_PENDAFTARAN_DITUTUP' && r.value_text) {
+      closedMessage = String(r.value_text);
+    }
+  }
+} catch {}
 ---
 
 <Layout
@@ -33,12 +52,25 @@ import Footer from '../components/Footer.astro';
           </p>
         </div>
         <div class="shrink-0 flex items-center gap-2">
-          <span class="inline-block px-3 py-1.5 rounded-xl text-xs font-bold bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 font-mono">
-            Status: Terbuka
-          </span>
+          {isRegistrationOpen ? (
+            <span class="inline-block px-3 py-1.5 rounded-xl text-xs font-bold bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 font-mono">
+              Status: Terbuka
+            </span>
+          ) : (
+            <span class="inline-block px-3 py-1.5 rounded-xl text-xs font-bold bg-rose-500/10 text-rose-400 border border-rose-500/20 font-mono">
+              Status: Ditutup
+            </span>
+          )}
         </div>
       </div>
     </div>
+
+    {!isRegistrationOpen && (
+      <div class="mb-8 p-6 rounded-2xl border border-amber-500/30 bg-amber-950/30 text-amber-200 text-xs sm:text-sm leading-relaxed space-y-2">
+        <p class="font-bold text-amber-300"><i class="fa-solid fa-lock mr-1.5"></i> Periode Pendaftaran Sedang Ditutup</p>
+        <p class="text-slate-300">{closedMessage}</p>
+      </div>
+    )}
 
     <!-- Main Registration Form -->
     <form id="form-pendaftaran-iela" class="space-y-8">

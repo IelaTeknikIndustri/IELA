@@ -29,10 +29,24 @@ export const POST: APIRoute = async ({ request, cookies }) => {
     let userData = user;
 
     if (user) {
-      const storedPass = String(user.password_hash || '').trim();
       const isPrimaryAdmin = cleanUser.toLowerCase() === 'admin';
+      const isUserActive = isPrimaryAdmin || (
+        user.status_aktif !== false &&
+        String(user.status_aktif || '').toLowerCase() !== 'false' &&
+        String(user.status_aktif || '').toLowerCase() !== 'non-aktif'
+      );
+      if (!isUserActive) {
+        return new Response(JSON.stringify({ success: false, message: 'Akun Anda sedang berstatus Non-Aktif. Silakan hubungi Administrator.' }), {
+          status: 403,
+          headers: { 'Content-Type': 'application/json' }
+        });
+      }
+      const storedPass = String(user.password_hash || '').trim();
       if (storedPass) {
         isValid = storedPass === hash || storedPass === cleanPass;
+        if (isValid && storedPass === cleanPass && storedPass !== hash) {
+          clientToUse.from('users_profile').update({ password_hash: hash }).eq('user_id', user.user_id).then(() => {});
+        }
       } else {
         isValid = isPrimaryAdmin ? cleanPass === 'admin123' : cleanPass === 'das12345';
       }
@@ -56,6 +70,7 @@ export const POST: APIRoute = async ({ request, cookies }) => {
       path: '/',
       httpOnly: true,
       sameSite: 'lax',
+      secure: request.url.startsWith('https:'),
       maxAge: 60 * 60 * 24 * 7 // 7 days
     });
 

@@ -64,6 +64,45 @@ export const POST: APIRoute = async ({ request }) => {
     }
 
     const clientToUse = supabaseAdmin || supabase;
+
+    // Cek status buka/tutup pendaftaran di pengaturan CMS
+    try {
+      const { data: regSetting } = await clientToUse
+        .from('pengaturan')
+        .select('value_text')
+        .eq('key_name', 'STATUS_PENDAFTARAN')
+        .maybeSingle();
+
+      if (regSetting && String(regSetting.value_text || '').trim().toUpperCase() === 'TUTUP') {
+        return new Response(
+          JSON.stringify({
+            success: false,
+            message: 'Mohon maaf, periode pendaftaran calon asisten saat ini sedang DITUTUP.'
+          }),
+          { status: 403, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+
+      const { data: existingCand } = await clientToUse
+        .from('pendaftar')
+        .select('pendaftar_id, status_pendaftaran')
+        .eq('nim', nim)
+        .limit(1);
+
+      if (existingCand && existingCand.length > 0) {
+        const prevSt = String(existingCand[0].status_pendaftaran || '').toLowerCase();
+        if (/(lolos|tidak|gagal|diterima|wawancara)/i.test(prevSt)) {
+          return new Response(
+            JSON.stringify({
+              success: false,
+              message: `NPM ${nim} sudah terdaftar dan masuk tahap seleksi.`
+            }),
+            { status: 409, headers: { 'Content-Type': 'application/json' } }
+          );
+        }
+      }
+    } catch {}
+
     const timestamp = Date.now();
     const pendaftarId = `REG-${new Date().getFullYear()}-${timestamp.toString().slice(-4)}`;
 

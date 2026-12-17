@@ -2,7 +2,14 @@
 import Layout from '../../layouts/Layout.astro';
 import Navbar from '../../components/Navbar.astro';
 import Footer from '../../components/Footer.astro';
-import { supabase } from '../../lib/supabase';
+import { supabase, supabaseAdmin, getAuthenticatedIelaUser } from '../../lib/supabase';
+
+const authUser = getAuthenticatedIelaUser(Astro.request, Astro.cookies);
+if (!authUser || String(authUser.role || '').toLowerCase() === 'pendaftar') {
+  return Astro.redirect('/portal');
+}
+
+const clientToUse = supabaseAdmin || supabase;
 
 interface RekapRow {
   pendaftar_id: string;
@@ -84,25 +91,45 @@ const fallbackRows: RekapRow[] = [
 let rows = fallbackRows;
 
 try {
-  const { data: pendaftarList, error } = await supabase
-    .from('pendaftar')
-    .select('pendaftar_id, nim, nama, bidang_pilihan_1, status_pendaftaran')
-    .order('nim', { ascending: true });
+  const [{ data: pendaftarList, error }, { data: evalList }] = await Promise.all([
+    clientToUse
+      .from('pendaftar')
+      .select('pendaftar_id, nim, nama, bidang_pilihan_1, status_pendaftaran')
+      .order('nim', { ascending: true }),
+    clientToUse
+      .from('penilaian_rekap')
+      .select('pendaftar_id, skor_pengetahuan, skor_keterampilan, skor_kedisiplinan, skor_attitude, nilai_bobot_total')
+  ]);
 
   if (!error && pendaftarList && pendaftarList.length > 0) {
-    // If Supabase has data, use real data
-    rows = pendaftarList.map((p, idx) => ({
-      pendaftar_id: p.pendaftar_id,
-      nim: p.nim,
-      nama: p.nama,
-      divisi: p.bidang_pilihan_1 || 'Umum',
-      skor_pengetahuan: 80,
-      skor_keterampilan: 82,
-      skor_kedisiplinan: 85,
-      skor_attitude: 85,
-      nilai_akhir: 82.7,
-      status: p.status_pendaftaran || 'Wawancara'
-    }));
+    const evalByPid = new Map<string, any[]>();
+    for (const ev of evalList || []) {
+      const pid = String(ev.pendaftar_id || '').trim();
+      if (!pid) continue;
+      if (!evalByPid.has(pid)) evalByPid.set(pid, []);
+      evalByPid.get(pid)!.push(ev);
+    }
+
+    rows = pendaftarList.map((p) => {
+      const pid = String(p.pendaftar_id || '').trim();
+      const evals = evalByPid.get(pid) || [];
+      const n = evals.length;
+      const avg = (key: string) =>
+        n > 0 ? Number((evals.reduce((acc, item) => acc + Number(item[key] || 0), 0) / n).toFixed(2)) : 0;
+
+      return {
+        pendaftar_id: p.pendaftar_id,
+        nim: p.nim,
+        nama: p.nama,
+        divisi: p.bidang_pilihan_1 || 'Umum',
+        skor_pengetahuan: avg('skor_pengetahuan'),
+        skor_keterampilan: avg('skor_keterampilan'),
+        skor_kedisiplinan: avg('skor_kedisiplinan'),
+        skor_attitude: avg('skor_attitude'),
+        nilai_akhir: avg('nilai_bobot_total'),
+        status: p.status_pendaftaran || 'Submitted'
+      };
+    });
   }
 } catch (e) {
   console.log('Using fallback rekap data');
